@@ -207,8 +207,7 @@ private fun KtNamedFunction.processLetBlocksBeforeReturns() =
                     .createExpressionByPattern(
                         "$0 ?: return${ktReturnExpression.labelString()} null",
                         nullableLetCall.receiverExpression,
-                    )
-                    .introduceVariableInBlock(ktBlockExpression, ktReturnExpression)
+                    ).introduceVariableInBlock(ktBlockExpression, ktReturnExpression)
 
             ktBlockExpression.addBefore(ktPsiFactory.createNewLine(), ktReturnExpression)
 
@@ -305,8 +304,7 @@ private fun KtNamedFunction.makeNullableLetReturnEarly() =
                     .createExpressionByPattern(
                         "$0 ?: return@mono null",
                         nullableLetCall.receiverExpression,
-                    )
-                    .introduceVariableInBlock(ktBlockExpression, letKtProperty)
+                    ).introduceVariableInBlock(ktBlockExpression, letKtProperty)
 
             ktBlockExpression.addBefore(ktPsiFactory.createNewLine(), letKtProperty)
         }

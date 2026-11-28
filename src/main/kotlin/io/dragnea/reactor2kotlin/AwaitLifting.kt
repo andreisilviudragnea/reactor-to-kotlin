@@ -327,7 +327,10 @@ private fun KtNameReferenceExpression.liftAwaitLetBlock() =
 
 private fun KtNameReferenceExpression.liftAwaitRunBlock() =
     liftAwait(KtProperty::hasRunInitializer) {
-        ktProperty.initializer.cast<KtCallExpression>().firstLambdaArgument().process()
+        ktProperty.initializer
+            .cast<KtCallExpression>()
+            .firstLambdaArgument()
+            .process()
     }
 
 private fun KtProperty.hasIfInitializer(): Boolean {
@@ -399,8 +402,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoZip2() =
             (
                 "if ($p1AwaitedName != null && $p2AwaitedName != null) " +
                     "Pair($p1AwaitedName, $p2AwaitedName).let ${lambdaExpression.text} else null"
-            )
-                .createExpression(),
+            ).createExpression(),
         )
     }
 
@@ -424,8 +426,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoZip3() =
             (
                 "if ($p1AwaitedName != null && $p2AwaitedName != null && $p3AwaitedName != null) " +
                     "Tuples.of($p1AwaitedName, $p2AwaitedName, $p3AwaitedName) else null"
-            )
-                .createExpression(),
+            ).createExpression(),
         )
     }
 

@@ -61,8 +61,8 @@ fun KtNamedFunction.extractPublisherReturningCallsToMethods() {
     } while (collectCallExpressions.isNotEmpty())
 }
 
-private fun KtNamedFunction.collectCallExpressions(): List<KtExpression> {
-    return collectDescendantsOfType<KtExpression>()
+private fun KtNamedFunction.collectCallExpressions(): List<KtExpression> =
+    collectDescendantsOfType<KtExpression>()
         .asSequence()
         .filter { it !is KtBlockExpression }
         .filter { it !is KtNameReferenceExpression }
@@ -70,8 +70,7 @@ private fun KtNamedFunction.collectCallExpressions(): List<KtExpression> {
         .filter {
             val parent = it.parent
             !(parent is KtProperty && parent.initializer == it)
-        }
-        .filter {
+        }.filter {
             it
                 .analyze()
                 .getType(it)
@@ -81,9 +80,7 @@ private fun KtNamedFunction.collectCallExpressions(): List<KtExpression> {
                     "reactor.core.publisher.Mono",
                     "reactor.core.publisher.Flux",
                 )
-        }
-        .toList()
-}
+        }.toList()
 
 val PsiElement.elementFactory: PsiElementFactory get() = JavaPsiFacade.getElementFactory(project)
 val PsiElement.ktPsiFactory: KtPsiFactory get() = KtPsiFactory(this)
@@ -186,9 +183,7 @@ inline fun <reified T : PsiElement> T.addToBlock(
 fun KtExpression.introduceVariableInBlock(
     block: KtBlockExpression,
     anchor: PsiElement,
-): KtProperty {
-    return addToBlock(block, anchor).introduceVariable()
-}
+): KtProperty = addToBlock(block, anchor).introduceVariable()
 
 fun KtProperty.receiverNameReferenceExpression(): KtNameReferenceExpression =
     initializer
