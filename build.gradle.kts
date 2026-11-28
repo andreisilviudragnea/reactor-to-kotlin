@@ -51,6 +51,17 @@ repositories {
     mavenCentral()
 }
 
+val testProjectLibraries: Configuration by configurations.creating
+
 dependencies {
     implementation(kotlin("stdlib-jdk8"))
+
+    testImplementation("junit:junit:4.13.2")
+
+    testProjectLibraries("io.projectreactor:reactor-core:3.4.41")
+    testProjectLibraries("org.jetbrains.kotlinx:kotlinx-coroutines-reactor:1.6.4")
+}
+
+tasks.test {
+    systemProperty("reactor2kotlin.testProjectLibraries", testProjectLibraries.asPath)
 }
