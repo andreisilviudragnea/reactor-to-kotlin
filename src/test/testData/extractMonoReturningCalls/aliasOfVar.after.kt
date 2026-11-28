@@ -10,6 +10,6 @@ class Service {
     fun save(id: String): Mono<Void> = Mono.empty()
 
     fun process(id: String): Mono<String> = mono {
-        this.findName(id)?.awaitFirstOrNull<String?>()?.let { it.uppercase() }
+        findName(id)?.awaitFirstOrNull()?.let { it.uppercase() }
     }
 }

@@ -9,8 +9,8 @@ class Service {
 
     fun save(id: String): Mono<Void> = Mono.empty()
 
-    fun process(id: String): Mono<String> = mono<Nothing> {
-        val let1 = this.findName(id).awaitFirstOrNull()?.let { it.uppercase() }
+    fun process(id: String): Mono<String> = mono {
+        val let1 = findName(id).awaitFirstOrNull()?.let { it.uppercase() }
         if (let1?.let { it.isNotEmpty() } == true) let1 else null
     }
 }

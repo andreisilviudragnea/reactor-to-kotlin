@@ -10,10 +10,6 @@ class Service {
     fun save(id: String): Mono<Void> = Mono.empty()
 
     fun process(id: String, otherId: String, useOther: Boolean): Mono<String> = mono {
-        (if (useOther) {
-            this.findName(otherId)?.awaitFirstOrNull<String?>()
-        } else {
-            this.findName(id)?.awaitFirstOrNull<String?>()
-        })?.let { it.uppercase() }
+        (if (useOther) findName(otherId)?.awaitFirstOrNull() else findName(id)?.awaitFirstOrNull())?.let { it.uppercase() }
     }
 }

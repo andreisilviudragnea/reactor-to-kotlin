@@ -1,6 +1,5 @@
 package io.dragnea.reactor2kotlin.inspection
 
-import com.intellij.refactoring.util.CommonRefactoringUtil.RefactoringErrorHintException
 import io.dragnea.reactor2kotlin.QuickFixTestCase
 import org.jetbrains.kotlin.utils.KotlinExceptionWithAttachments
 
@@ -56,7 +55,7 @@ class ExtractMonoReturningCallsToVariablesInspectionTest :
 
     fun testAliasOfVar() = checkFix()
 
-    fun testLetInitializer() = checkFixFails(RefactoringErrorHintException::class.java, "Cannot perform refactoring without an expression")
+    fun testLetInitializer() = checkFix()
 
     fun testRunInitializer() = checkFix()
 

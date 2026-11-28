@@ -9,10 +9,10 @@ class Service {
 
     fun save(id: String): Mono<Void> = Mono.empty()
 
-    fun process(id: String): Mono<String> = mono<Nothing> {
-        val awaitFirstOrNull = this.findName(id).awaitFirstOrNull()
+    fun process(id: String): Mono<String> = mono {
+        val awaitFirstOrNull = findName(id).awaitFirstOrNull()
         if (awaitFirstOrNull?.let {
-                    exists(it)?.awaitFirstOrNull()
-                } == true) awaitFirstOrNull else null
+                exists(it)?.awaitFirstOrNull()
+            } == true) awaitFirstOrNull else null
     }
 }

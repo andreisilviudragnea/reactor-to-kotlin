@@ -12,11 +12,13 @@ class Service {
 
     fun save(id: String): Mono<Void> = Mono.empty()
 
-    fun process(id: String, otherId: String, thirdId: String): Mono<Tuple3<String, String, String>> = mono<Nothing> {
-        val async = async { this.findName(id).awaitFirstOrNull() }
+    fun process(id: String, otherId: String, thirdId: String): Mono<Tuple3<String, String, String>> = mono {
+        val async = async { findName(id).awaitFirstOrNull() }
+        val async1 = async { findName(otherId).awaitFirstOrNull() }
+        val async2 = async { findName(thirdId).awaitFirstOrNull() }
         val await = async.await()
-        val await1 = async { this.findName(otherId).awaitFirstOrNull() }.await()
-        val await2 = async { this.findName(thirdId).awaitFirstOrNull() }.await()
+        val await1 = async1.await()
+        val await2 = async2.await()
         if (await != null && await1 != null && await2 != null) Tuples.of(await, await1, await2) else null
     }
 }

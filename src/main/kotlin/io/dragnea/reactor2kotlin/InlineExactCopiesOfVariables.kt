@@ -2,19 +2,18 @@ package io.dragnea.reactor2kotlin
 
 import com.intellij.psi.search.LocalSearchScope
 import com.intellij.psi.search.searches.ReferencesSearch
-import org.jetbrains.kotlin.descriptors.FunctionDescriptor
-import org.jetbrains.kotlin.descriptors.VariableDescriptor
-import org.jetbrains.kotlin.idea.caches.resolve.resolveToCall
-import org.jetbrains.kotlin.idea.core.NewDeclarationNameValidator
-import org.jetbrains.kotlin.idea.refactoring.inline.KotlinInlinePropertyHandler
+import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinDeclarationNameValidator
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinNameSuggestionProvider
+import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
-import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
-import org.jetbrains.kotlin.resolve.lazy.BodyResolveMode
 
 /**
  * Copied from [org.jetbrains.kotlin.idea.inspections.UnnecessaryVariableInspection]
@@ -24,33 +23,34 @@ private fun KtProperty.isExactCopy(): Boolean {
     val initializer = initializer ?: return false
 
     if (!isVar && initializer is KtNameReferenceExpression && typeReference == null) {
-        val initializerDescriptor =
-            initializer.resolveToCall(BodyResolveMode.FULL)?.resultingDescriptor as? VariableDescriptor
-                ?: return false
-        if (initializerDescriptor.isVar) return false
-        if (initializerDescriptor.containingDeclaration !is FunctionDescriptor) return false
+        val initializerVariable = initializer.resolveToLocalVal() ?: return false
 
-        val copyName = initializerDescriptor.name.asString()
+        val copyName = initializerVariable.name!!
         if (ReferencesSearch.search(this, LocalSearchScope(enclosingElement)).findFirst() == null) return false
 
         val containingDeclaration = getStrictParentOfType<KtDeclaration>()
         if (containingDeclaration != null) {
             val validator =
-                NewDeclarationNameValidator(
-                    container = containingDeclaration,
-                    anchor = this,
-                    target = NewDeclarationNameValidator.Target.VARIABLES,
-                    excludedDeclarations =
-                        listOfNotNull(
-                            DescriptorToSourceUtils.descriptorToDeclaration(initializerDescriptor) as? KtDeclaration,
-                        ),
+                KotlinDeclarationNameValidator(
+                    visibleDeclarationsContext = this,
+                    checkVisibleDeclarationsContext = true,
+                    target = KotlinNameSuggestionProvider.ValidatorTarget.VARIABLE,
+                    excludedDeclarations = listOf(initializerVariable),
                 )
-            if (!validator(copyName)) return false
+            if (!validator.validate(copyName)) return false
         }
         return true
     }
     return false
 }
+
+private fun KtNameReferenceExpression.resolveToLocalVal(): KtDeclaration? =
+    analyze(this) {
+        val variableSymbol = mainReference.resolveToSymbol() as? KaVariableSymbol ?: return@analyze null
+        if (!variableSymbol.isVal) return@analyze null
+        if (variableSymbol.containingSymbol !is KaFunctionSymbol) return@analyze null
+        variableSymbol.psi as? KtDeclaration
+    }
 
 fun KtNamedFunction.inlineExactCopiesOfVariables() =
     process<KtNamedFunction, KtProperty> {
@@ -58,6 +58,6 @@ fun KtNamedFunction.inlineExactCopiesOfVariables() =
             return@process false
         }
 
-        KotlinInlinePropertyHandler(withPrompt = false).inlineElement(project, null, it)
+        it.inlineWithoutPrompt()
         true
     }

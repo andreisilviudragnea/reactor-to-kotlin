@@ -1,12 +1,13 @@
 package io.dragnea.reactor2kotlin
 
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.psi.PsiElement
+import com.intellij.psi.SmartPointerManager
 import com.intellij.psi.util.parentOfType
-import com.intellij.util.castSafelyTo
-import org.jetbrains.kotlin.idea.core.ShortenReferences
-import org.jetbrains.kotlin.idea.core.copied
-import org.jetbrains.kotlin.idea.core.replaced
-import org.jetbrains.kotlin.nj2k.postProcessing.resolve
+import org.jetbrains.kotlin.idea.base.codeInsight.ShortenReferencesFacility
+import org.jetbrains.kotlin.idea.base.psi.copied
+import org.jetbrains.kotlin.idea.base.psi.replaced
+import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -33,17 +34,17 @@ fun KtNamedFunction.wrapInMono() =
     processNameReferenceExpressions here@{
         it.getAwaitFirstOrNullCallIsReceiverOf() == null || return@here false
 
-        val ktProperty = it.resolve().castSafelyTo<KtProperty>() ?: return@here false
+        val ktProperty = it.mainReference.resolve().castSafelyTo<KtProperty>() ?: return@here false
 
         ktProperty.hasMonoInitializer() || return@here false
 
-        KtPsiFactory(this).run {
+        KtPsiFactory(project).run {
             val initializer = ktProperty.initializer!!
 
             val monoExpression =
                 createExpression("kotlinx.coroutines.reactor.mono { ${initializer.text}.awaitFirstOrNull() }")
 
-            val replacedMonoExpression = initializer.replaced(monoExpression)
+            val replacedMonoExpression = runWriteAction { initializer.replaced(monoExpression) }
 
             replacedMonoExpression
                 .cast<KtDotQualifiedExpression>()
@@ -58,7 +59,7 @@ fun KtNamedFunction.wrapInMono() =
                 .receiverExpression
                 .introduceVariable()
 
-            ShortenReferences.DEFAULT.process(replacedMonoExpression)
+            runWriteAction { ShortenReferencesFacility.getInstance().shorten(replacedMonoExpression) }
         }
 
         return@here true
@@ -136,9 +137,11 @@ data class AwaitLiftingContext(
     val ktPsiFactory: KtPsiFactory,
 ) {
     fun KtExpression.replaceWithAwaited(): PsiElement =
-        replace(
-            ktPsiFactory.createExpressionByPattern("$0?.$1", this, awaitCall),
-        )
+        runWriteAction {
+            replace(
+                ktPsiFactory.createExpressionByPattern("$0?.$1", this, awaitCall),
+            )
+        }
 
     fun KtFunctionLiteral.process() {
         processReturnExpressions {
@@ -185,9 +188,11 @@ data class OperatorAwaitLiftingContext(
     fun KtProperty.await() = "$name.await()".createExpressionAsVariableInBlock()
 
     private fun KtExpression.replaceWithAwaited(): PsiElement =
-        replace(
-            ktPsiFactory.createExpressionByPattern("$0?.$1", this, awaitCall.selectorExpression!!),
-        )
+        runWriteAction {
+            replace(
+                ktPsiFactory.createExpressionByPattern("$0?.$1", this, awaitCall.selectorExpression!!),
+            )
+        }
 
     fun KtFunctionLiteral.process() {
         processReturnExpressions {
@@ -208,13 +213,13 @@ private fun KtNameReferenceExpression.liftAwait(
 ): Boolean {
     val awaitCall = getAwaitFirstOrNullCall() ?: return false
 
-    val ktProperty = resolve().castSafelyTo<KtProperty>() ?: return false
+    val ktProperty = mainReference.resolve().castSafelyTo<KtProperty>() ?: return false
 
     if (!predicate(ktProperty)) return false
 
     AwaitLiftingContext(awaitCall, ktProperty, ktPsiFactory).block()
 
-    parent.cast<KtQualifiedExpression>().replace(this)
+    runWriteAction { parent.cast<KtQualifiedExpression>().replace(this) }
 
     return true
 }
@@ -225,11 +230,14 @@ private fun KtNameReferenceExpression.liftAwaitOperator(
 ): Boolean {
     val awaitCall = getAwaitFirstOrNullCallIsReceiverOf() ?: return false
 
-    val ktProperty = resolve().castSafelyTo<KtProperty>() ?: return false
+    val ktProperty = mainReference.resolve().castSafelyTo<KtProperty>() ?: return false
 
     if (!predicate(ktProperty)) return false
 
     val anchor = awaitCall.selfOrParentInBlock()!!
+
+    // The edits below can rebind ktProperty to another property of the lambda; the pointer keeps this one.
+    val ktPropertyPointer = SmartPointerManager.createPointer(ktProperty)
 
     OperatorAwaitLiftingContext(
         this,
@@ -240,7 +248,7 @@ private fun KtNameReferenceExpression.liftAwaitOperator(
         ktPsiFactory,
     ).block()
 
-    ktProperty.delete()
+    runWriteAction { ktPropertyPointer.element!!.delete() }
 
     return true
 }
@@ -251,6 +259,7 @@ private fun KtProperty.hasMonoBuilderInitializer(): Boolean {
     val ktNamedFunction =
         ktCallExpression
             .referenceExpression()!!
+            .mainReference
             .resolve()
             .castSafelyTo<KtNamedFunction>() ?: return false
 
@@ -264,17 +273,19 @@ private fun KtProperty.hasMonoBuilderInitializer(): Boolean {
 private fun KtNameReferenceExpression.liftAwaitMonoBuilder(): Boolean {
     getAwaitFirstOrNullCall() ?: return false
 
-    val ktProperty = resolve().castSafelyTo<KtProperty>() ?: return false
+    val ktProperty = mainReference.resolve().castSafelyTo<KtProperty>() ?: return false
 
     if (!ktProperty.hasMonoBuilderInitializer()) return false
 
     val ktCallExpression = ktProperty.initializer.cast<KtCallExpression>()
 
-    parent
-        .cast<KtQualifiedExpression>()
-        .replace(ktPsiFactory.createExpression("run ${ktCallExpression.lambdaArguments[0].text}"))
+    runWriteAction {
+        parent
+            .cast<KtQualifiedExpression>()
+            .replace(ktPsiFactory.createExpression("run ${ktCallExpression.lambdaArguments[0].text}"))
+    }
 
-    ktProperty.delete()
+    runWriteAction { ktProperty.delete() }
 
     return true
 }
@@ -289,17 +300,19 @@ private fun KtNameReferenceExpression.liftAwaitElvisOperator() =
     liftAwait(KtProperty::hasElvisInitializer) {
         val ktBinaryExpression = ktProperty.initializer.cast<KtBinaryExpression>()
 
-        ktBinaryExpression.replace(
-            ktPsiFactory.createExpressionByPattern(
-                "$0?.awaitFirstOrNull() ?: $1.awaitFirstOrNull()",
-                ktBinaryExpression.left!!,
-                ktBinaryExpression.right!!,
-            ),
-        )
+        runWriteAction {
+            ktBinaryExpression.replace(
+                ktPsiFactory.createExpressionByPattern(
+                    "$0?.awaitFirstOrNull() ?: $1.awaitFirstOrNull()",
+                    ktBinaryExpression.left!!,
+                    ktBinaryExpression.right!!,
+                ),
+            )
+        }
     }
 
 fun KtNameReferenceExpression.getLetKtProperty(): KtProperty? {
-    val ktProperty = resolve().castSafelyTo<KtProperty>() ?: return null
+    val ktProperty = mainReference.resolve().castSafelyTo<KtProperty>() ?: return null
 
     if (!ktProperty.hasLetInitializer()) return null
 
@@ -368,7 +381,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoMap() =
     liftAwaitOperator(KtProperty::hasMonoMapInitializer) {
         val letKtProperty = awaitReceiverAndExecuteLambdaBodyWithValue()
 
-        ktNameReferenceExpression.parent.replace("${letKtProperty.name}".createExpression())
+        runWriteAction { ktNameReferenceExpression.parent.replace("${letKtProperty.name}".createExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoFlatMap(predicate: (KtProperty) -> Boolean) =
@@ -377,7 +390,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoFlatMap(predicate: (KtPropert
 
         val letKtProperty = executeLambdaBodyWithValueAndLiftAwait(receiverAwaitedKtProperty)
 
-        ktNameReferenceExpression.parent.replace("${letKtProperty.name}".createExpression())
+        runWriteAction { ktNameReferenceExpression.parent.replace("${letKtProperty.name}".createExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoZip2() =
@@ -396,14 +409,16 @@ private fun KtNameReferenceExpression.liftAwaitMonoZip2() =
         val lambdaExpression = valueArguments[2].getArgumentExpression().cast<KtLambdaExpression>()
 
         val valueParameterList = lambdaExpression.functionLiteral.valueParameterList!!
-        valueParameterList.replace(ktPsiFactory.createParameterList("(${valueParameterList.text})"))
+        runWriteAction { valueParameterList.replace(ktPsiFactory.createParameterList("(${valueParameterList.text})")) }
 
-        ktNameReferenceExpression.parent.replace(
-            (
-                "if ($p1AwaitedName != null && $p2AwaitedName != null) " +
-                    "Pair($p1AwaitedName, $p2AwaitedName).let ${lambdaExpression.text} else null"
-            ).createExpression(),
-        )
+        runWriteAction {
+            ktNameReferenceExpression.parent.replace(
+                (
+                    "if ($p1AwaitedName != null && $p2AwaitedName != null) " +
+                        "Pair($p1AwaitedName, $p2AwaitedName).let ${lambdaExpression.text} else null"
+                ).createExpression(),
+            )
+        }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoZip3() =
@@ -422,12 +437,14 @@ private fun KtNameReferenceExpression.liftAwaitMonoZip3() =
         val p2AwaitedName = p2Awaited.name
         val p3AwaitedName = p3Awaited.name
 
-        ktNameReferenceExpression.parent.replace(
-            (
-                "if ($p1AwaitedName != null && $p2AwaitedName != null && $p3AwaitedName != null) " +
-                    "Tuples.of($p1AwaitedName, $p2AwaitedName, $p3AwaitedName) else null"
-            ).createExpression(),
-        )
+        runWriteAction {
+            ktNameReferenceExpression.parent.replace(
+                (
+                    "if ($p1AwaitedName != null && $p2AwaitedName != null && $p3AwaitedName != null) " +
+                        "Tuples.of($p1AwaitedName, $p2AwaitedName, $p3AwaitedName) else null"
+                ).createExpression(),
+            )
+        }
     }
 
 private fun KtProperty.valueArguments() =
@@ -446,7 +463,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoFilter() =
         val ifKtProperty =
             "if (${letKtProperty.name} == true) ${receiverAwaitedKtProperty.name} else null".createExpressionAsVariableInBlock()
 
-        ktNameReferenceExpression.parent.replace("${ifKtProperty.name}".createExpression())
+        runWriteAction { ktNameReferenceExpression.parent.replace("${ifKtProperty.name}".createExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoFilterWhen() =
@@ -458,7 +475,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoFilterWhen() =
         val ifKtProperty =
             "if (${letKtProperty.name} == true) ${receiverAwaitedKtProperty.name} else null".createExpressionAsVariableInBlock()
 
-        ktNameReferenceExpression.parent.replace("${ifKtProperty.name}".createExpression())
+        runWriteAction { ktNameReferenceExpression.parent.replace("${ifKtProperty.name}".createExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoSwitchIfEmpty() =
@@ -482,7 +499,7 @@ private fun KtNameReferenceExpression.liftAwaitMonoThenReturn() =
     liftAwaitOperator(KtProperty::hasMonoThenReturnInitializer) {
         awaitReceiver()
 
-        ktNameReferenceExpression.parent.replace(firstArgumentExpression())
+        runWriteAction { ktNameReferenceExpression.parent.replace(firstArgumentExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoThen() =
@@ -509,22 +526,22 @@ private fun KtNameReferenceExpression.liftAwaitMonoDefer() =
                 .createExpression()
                 .introduceVariableInBlock(parentInBlock.parent.cast(), parentInBlock)
 
-        ktNameReferenceExpression.replace(newProperty.name!!.createExpression())
+        runWriteAction { ktNameReferenceExpression.replace(newProperty.name!!.createExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoJust() =
     liftAwaitOperator(KtProperty::hasMonoJustInitializer) {
-        awaitCall.replace(firstArgumentExpression())
+        runWriteAction { awaitCall.replace(firstArgumentExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoJustOrEmpty() =
     liftAwaitOperator(KtProperty::hasMonoJustOrEmptyInitializer) {
-        awaitCall.replace(firstArgumentExpression())
+        runWriteAction { awaitCall.replace(firstArgumentExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoEmpty() =
     liftAwaitOperator(KtProperty::hasMonoEmptyInitializer) {
-        awaitCall.replace("null".createExpression())
+        runWriteAction { awaitCall.replace("null".createExpression()) }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoOnErrorReturn() =
@@ -540,28 +557,32 @@ private fun KtNameReferenceExpression.liftAwaitMonoOnErrorReturn() =
                 .receiverExpression
                 .cast<KtNameReferenceExpression>()
 
-        ktNameReferenceExpression
-            .parent
-            .replace(
-                (
-                    "try { ${ktProperty.receiverNameReferenceExpression().text}.awaitFirstOrNull() } " +
-                        "catch (e: ${classNameReferenceExpression.text}) { ${valueArguments[1].text} }"
-                ).createExpression(),
-            )
+        runWriteAction {
+            ktNameReferenceExpression
+                .parent
+                .replace(
+                    (
+                        "try { ${ktProperty.receiverNameReferenceExpression().text}.awaitFirstOrNull() } " +
+                            "catch (e: ${classNameReferenceExpression.text}) { ${valueArguments[1].text} }"
+                    ).createExpression(),
+                )
+        }
     }
 
 private fun KtNameReferenceExpression.liftAwaitMonoOnErrorReturn1() =
     liftAwaitOperator(KtProperty::hasMonoOnErrorReturn1Initializer) {
         val valueArguments = ktProperty.valueArguments()
 
-        ktNameReferenceExpression
-            .parent
-            .replace(
-                (
-                    "try { ${ktProperty.receiverNameReferenceExpression().text}.awaitFirstOrNull() } " +
-                        "catch (e: Throwable) { ${valueArguments[0].text} }"
-                ).createExpression(),
-            )
+        runWriteAction {
+            ktNameReferenceExpression
+                .parent
+                .replace(
+                    (
+                        "try { ${ktProperty.receiverNameReferenceExpression().text}.awaitFirstOrNull() } " +
+                            "catch (e: Throwable) { ${valueArguments[0].text} }"
+                    ).createExpression(),
+                )
+        }
     }
 
 private fun OperatorAwaitLiftingContext.firstArgumentExpression(): KtExpression =
@@ -592,7 +613,7 @@ private fun OperatorAwaitLiftingContext.executeLambdaBodyWithValue(receiverAwait
     val letKtProperty =
         "${receiverAwaitedKtProperty.name}?.let ${ktFunctionLiteral.text}".createExpressionAsVariableInBlock()
 
-    copiedInitializer.delete()
+    runWriteAction { copiedInitializer.delete() }
 
     return letKtProperty
 }
@@ -610,7 +631,7 @@ private fun OperatorAwaitLiftingContext.executeLambdaBodyWithValueAndLiftAwait(r
     val letKtProperty =
         "${receiverAwaitedKtProperty.name}?.let ${ktFunctionLiteral.text}".createExpressionAsVariableInBlock()
 
-    copiedInitializer.delete()
+    runWriteAction { copiedInitializer.delete() }
 
     letKtProperty
         .initializer
@@ -628,7 +649,7 @@ private fun OperatorAwaitLiftingContext.executeLambdaBodyWithValueAndLiftAwait(r
 
 fun KtFunctionLiteral.setReturnLabelsToLet() =
     processReturnExpressions {
-        it.replace(ktPsiFactory.createExpressionByPattern("return@let $0", it.returnedExpression!!))
+        runWriteAction { it.replace(ktPsiFactory.createExpressionByPattern("return@let $0", it.returnedExpression!!)) }
     }
 
 fun KtElement.selfOrParentInBlock(): PsiElement? {

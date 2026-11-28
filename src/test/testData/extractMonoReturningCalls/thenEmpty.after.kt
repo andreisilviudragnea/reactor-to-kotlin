@@ -10,7 +10,7 @@ class Service {
     fun save(id: String): Mono<Void> = Mono.empty()
 
     fun process(id: String): Mono<String> = mono<Nothing> {
-        this.save(id).awaitFirstOrNull()
+        save(id).awaitFirstOrNull()
         null as Nothing?
     }
 }

@@ -1,26 +1,32 @@
+@file:OptIn(KaExperimentalApi::class)
+
 package io.dragnea.reactor2kotlin
 
+import com.intellij.openapi.application.runWriteAction
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiReference
 import com.intellij.psi.util.parentOfType
 import com.intellij.refactoring.rename.NameSuggestionProvider
 import com.intellij.refactoring.rename.RenameProcessor
-import com.intellij.util.castSafelyTo
-import org.jetbrains.kotlin.diagnostics.Errors
-import org.jetbrains.kotlin.idea.caches.resolve.analyze
-import org.jetbrains.kotlin.idea.caches.resolve.analyzeAndGetResult
-import org.jetbrains.kotlin.idea.core.KotlinNameSuggester
-import org.jetbrains.kotlin.idea.core.KotlinNameSuggestionProvider
-import org.jetbrains.kotlin.idea.core.NewDeclarationNameValidator
-import org.jetbrains.kotlin.idea.core.dropEnclosingParenthesesIfPossible
-import org.jetbrains.kotlin.idea.core.replaced
-import org.jetbrains.kotlin.idea.findUsages.ReferencesSearchScopeHelper
-import org.jetbrains.kotlin.idea.inspections.UseExpressionBodyInspection
-import org.jetbrains.kotlin.idea.refactoring.inline.KotlinInlinePropertyHandler
-import org.jetbrains.kotlin.idea.util.application.runWriteAction
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
+import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.components.KaDiagnosticCheckerFilter
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinDeclarationNameValidator
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinNameSuggester
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinNameSuggestionProvider
+import org.jetbrains.kotlin.idea.base.psi.dropEnclosingParenthesesIfPossible
+import org.jetbrains.kotlin.idea.base.psi.replaced
+import org.jetbrains.kotlin.idea.base.searching.usages.ReferencesSearchScopeHelper
+import org.jetbrains.kotlin.idea.codeinsight.utils.isConvertableToExpressionBody
+import org.jetbrains.kotlin.idea.codeinsight.utils.replaceWithExpressionBodyPreservingComments
+import org.jetbrains.kotlin.idea.k2.refactoring.inline.KotlinInlinePropertyHandler
+import org.jetbrains.kotlin.idea.refactoring.inline.AbstractKotlinInlinePropertyHandler
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -32,8 +38,6 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.createExpressionByPattern
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
-import org.jetbrains.kotlin.resolve.diagnostics.Diagnostics
 import org.jetbrains.kotlin.utils.addToStdlib.cast
 
 fun KtNamedFunction.optimizeCode() {
@@ -51,9 +55,8 @@ fun KtNamedFunction.optimizeCode() {
     inlineValuesWithOneUsage()
 
     runWriteAction {
-        val useExpressionBodyInspection = UseExpressionBodyInspection()
-        if (useExpressionBodyInspection.isActiveFor(this)) {
-            useExpressionBodyInspection.simplify(this, false)
+        if (isConvertableToExpressionBody()) {
+            replaceWithExpressionBodyPreservingComments(false)
         }
     }
 }
@@ -132,22 +135,21 @@ fun KtCallExpression.inlineRunWithoutReturns(): KtBlockExpression? {
  */
 private fun KtNamedFunction.fixUselessElvisOperator() =
     process<KtNamedFunction, KtBinaryExpression> { ktBinaryExpression ->
-        analyzeAndGetResult()
-            .bindingContext
-            .diagnostics
-            .forElement(ktBinaryExpression)
-            .firstOrNull {
-                it.factory in
-                    listOf(
-                        // TODO: This might not be needed
-                        Errors.USELESS_ELVIS,
-                        Errors.USELESS_ELVIS_RIGHT_IS_NULL,
-                    )
-            }
-            ?: return@process false
+        val isUselessElvis =
+            ktBinaryExpression.hasDiagnostic(
+                // TODO: This might not be needed
+                "USELESS_ELVIS",
+                "USELESS_ELVIS_RIGHT_IS_NULL",
+            )
+        if (!isUselessElvis) return@process false
 
         runWriteAction { ktBinaryExpression.replaced(ktBinaryExpression.left!!).dropEnclosingParenthesesIfPossible() }
         true
+    }
+
+private fun KtElement.hasDiagnostic(vararg factoryNames: String): Boolean =
+    analyze(this) {
+        diagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS).any { it.factoryName in factoryNames }
     }
 
 private fun KtExpression.getReturnExpressionWhichReturnsThis(): KtReturnExpression? {
@@ -162,7 +164,9 @@ fun PsiElement.suggestNames(): Set<String> {
 
     NameSuggestionProvider
         .EP_NAME
-        .findExtensionOrFail(KotlinNameSuggestionProvider::class.java)
+        .extensionList
+        .filterIsInstance<KotlinNameSuggestionProvider>()
+        .single()
         .getSuggestedNames(this, this, names)
 
     return names
@@ -170,10 +174,14 @@ fun PsiElement.suggestNames(): Set<String> {
 
 // TODO: Also rename local variables if they shadow names
 private fun KtFunctionLiteral.renameIfItShadowsName(ktParameter: KtParameter): Boolean {
-    analyze()
-        .diagnostics
-        .forElement(ktParameter)
-        .firstOrNull { it.factory == Errors.NAME_SHADOWING } ?: return false
+    val validator =
+        KotlinDeclarationNameValidator(
+            visibleDeclarationsContext = this,
+            checkVisibleDeclarationsContext = false,
+            target = KotlinNameSuggestionProvider.ValidatorTarget.PARAMETER,
+            excludedDeclarations = listOf(ktParameter),
+        )
+    if (validator.validate(ktParameter.name!!)) return false
 
     val names = ktParameter.suggestNames()
 
@@ -197,21 +205,21 @@ private fun KtNamedFunction.processLetBlocksBeforeReturns() =
             return@processNameReferenceExpressions true
         }
 
-        runWriteAction {
-            val ktPsiFactory = ktPsiFactory
+        val ktPsiFactory = ktPsiFactory
 
-            val ktBlockExpression: KtBlockExpression = ktReturnExpression.parentOfType()!!
+        val ktBlockExpression: KtBlockExpression = ktReturnExpression.parentOfType()!!
 
-            val letReceiverKtProperty =
-                ktPsiFactory
-                    .createExpressionByPattern(
-                        "$0 ?: return${ktReturnExpression.labelString()} null",
-                        nullableLetCall.receiverExpression,
-                    ).introduceVariableInBlock(ktBlockExpression, ktReturnExpression)
+        val letReceiverKtProperty =
+            ktPsiFactory
+                .createExpressionByPattern(
+                    "$0 ?: return${ktReturnExpression.labelString()} null",
+                    nullableLetCall.receiverExpression,
+                ).introduceVariableInBlock(ktBlockExpression, ktReturnExpression)
 
-            ktBlockExpression.addBefore(ktPsiFactory.createNewLine(), ktReturnExpression)
+        runWriteAction { ktBlockExpression.addBefore(ktPsiFactory.createNewLine(), ktReturnExpression) }
 
-            ktFunctionLiteral.processReturnExpressions {
+        ktFunctionLiteral.processReturnExpressions {
+            runWriteAction {
                 it.replace(
                     ktPsiFactory.createExpressionByPattern(
                         "return${ktReturnExpression.labelString()} $0",
@@ -219,7 +227,9 @@ private fun KtNamedFunction.processLetBlocksBeforeReturns() =
                     ),
                 )
             }
+        }
 
+        runWriteAction {
             val destructuringDeclaration = ktFunctionLiteral.valueParameters[0].destructuringDeclaration
 
             if (destructuringDeclaration == null) {
@@ -268,15 +278,16 @@ private fun KtNameReferenceExpression.hasElvisParentWithNullEarlyReturn(): Boole
     return ktReturnExpression.returnedExpression?.text == "null"
 }
 
-private fun KtProperty.suggestNameByName(name: String): String =
-    KotlinNameSuggester.suggestNameByName(
-        name,
-        NewDeclarationNameValidator(
-            container = getStrictParentOfType<KtDeclaration>()!!,
-            anchor = this,
-            target = NewDeclarationNameValidator.Target.VARIABLES,
-        ),
-    )
+private fun KtProperty.suggestNameByName(name: String): String {
+    val validator =
+        KotlinDeclarationNameValidator(
+            visibleDeclarationsContext = this,
+            checkVisibleDeclarationsContext = true,
+            target = KotlinNameSuggestionProvider.ValidatorTarget.VARIABLE,
+        )
+
+    return KotlinNameSuggester.suggestNameByName(name, validator::validate)
+}
 
 private fun KtNamedFunction.makeNullableLetReturnEarly() =
     processNameReferenceExpressions {
@@ -292,28 +303,23 @@ private fun KtNamedFunction.makeNullableLetReturnEarly() =
             return@processNameReferenceExpressions false
         }
 
-        var letReceiverKtProperty: KtProperty? = null
-
         val ktPsiFactory = ktPsiFactory
 
         val ktBlockExpression: KtBlockExpression = letKtProperty.parentOfType()!!
 
-        runWriteAction {
-            letReceiverKtProperty =
-                ktPsiFactory
-                    .createExpressionByPattern(
-                        "$0 ?: return@mono null",
-                        nullableLetCall.receiverExpression,
-                    ).introduceVariableInBlock(ktBlockExpression, letKtProperty)
+        val letReceiverKtProperty =
+            ktPsiFactory
+                .createExpressionByPattern(
+                    "$0 ?: return@mono null",
+                    nullableLetCall.receiverExpression,
+                ).introduceVariableInBlock(ktBlockExpression, letKtProperty)
 
-            ktBlockExpression.addBefore(ktPsiFactory.createNewLine(), letKtProperty)
-        }
+        runWriteAction { ktBlockExpression.addBefore(ktPsiFactory.createNewLine(), letKtProperty) }
 
         val firstParameter = ktFunctionLiteral.firstParameter()
         val firstParameterName = firstParameter.name!!
 
-        val capturedLetReceiverKtProperty = letReceiverKtProperty!!
-        firstParameter.rename(capturedLetReceiverKtProperty.name!!)
+        firstParameter.rename(letReceiverKtProperty.name!!)
 
         runWriteAction {
             val statements = ktFunctionLiteral.bodyExpression!!.statements
@@ -332,7 +338,7 @@ private fun KtNamedFunction.makeNullableLetReturnEarly() =
             it.parent.cast<KtBinaryExpression>().replace(it)
         }
 
-        capturedLetReceiverKtProperty.rename(capturedLetReceiverKtProperty.suggestNameByName(firstParameterName))
+        letReceiverKtProperty.rename(letReceiverKtProperty.suggestNameByName(firstParameterName))
 
         true
     }
@@ -340,9 +346,35 @@ private fun KtNamedFunction.makeNullableLetReturnEarly() =
 private fun KtNamedFunction.inlineValuesWithOneUsage() =
     collectDescendantsOfType<KtProperty>().forEach {
         if (ReferencesSearchScopeHelper.search(it).findAll().size == 1 && !it.hasAsyncInitializer()) {
-            KotlinInlinePropertyHandler(withPrompt = false).inlineElement(project, null, it)
+            it.inlineWithoutPrompt()
         }
     }
+
+private object InlinePropertyWithoutPromptHandler : AbstractKotlinInlinePropertyHandler(withPrompt = false) {
+    private val k2InlinePropertyHandler = KotlinInlinePropertyHandler()
+
+    override fun createProcessor(
+        declaration: KtProperty,
+        reference: PsiReference?,
+        inlineThisOnly: Boolean,
+        deleteAfter: Boolean,
+        isWhenSubjectVariable: Boolean,
+        editor: Editor?,
+        statementToDelete: KtBinaryExpression?,
+        project: Project,
+    ) = k2InlinePropertyHandler.createProcessor(
+        declaration,
+        reference,
+        inlineThisOnly,
+        deleteAfter,
+        isWhenSubjectVariable,
+        editor,
+        statementToDelete,
+        project,
+    )
+}
+
+fun KtProperty.inlineWithoutPrompt() = InlinePropertyWithoutPromptHandler.inlineElement(project, null, this)
 
 fun KtProperty.hasAsyncInitializer(): Boolean {
     val ktCallExpression = initializer.castSafelyTo<KtCallExpression>() ?: return false
@@ -364,10 +396,8 @@ fun KtBlockExpression.renameAllRedeclarations(): Boolean {
 fun KtBlockExpression.renameFirstRedeclaration(): Boolean {
     val ktProperties = collectDescendantsOfType<KtProperty>()
 
-    val diagnostics = analyze().diagnostics
-
     ktProperties.forEach {
-        if (it.renameIfRedeclaration(diagnostics)) {
+        if (it.renameIfRedeclaration()) {
             return true
         }
     }
@@ -375,10 +405,8 @@ fun KtBlockExpression.renameFirstRedeclaration(): Boolean {
     return false
 }
 
-fun KtProperty.renameIfRedeclaration(diagnostics: Diagnostics): Boolean {
-    diagnostics
-        .forElement(this)
-        .firstOrNull { it.factory == Errors.REDECLARATION } ?: return false
+fun KtProperty.renameIfRedeclaration(): Boolean {
+    if (!hasDiagnostic("REDECLARATION")) return false
 
     val names = suggestNames()
 

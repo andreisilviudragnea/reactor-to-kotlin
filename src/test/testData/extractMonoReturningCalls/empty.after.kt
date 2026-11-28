@@ -8,7 +8,7 @@ class Service {
 
     fun save(id: String): Mono<Void> = Mono.empty()
 
-    fun process(): Mono<String> = mono<Unit> {
+    fun process(): Mono<String> = mono {
         (null as Nothing?)?.let { it.uppercase() }
     }
 }

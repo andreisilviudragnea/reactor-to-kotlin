@@ -4,8 +4,7 @@ import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiMethodCallExpression
 import com.intellij.psi.PsiSubstitutor
 import com.intellij.psi.util.MethodSignatureUtil
-import com.intellij.util.castSafelyTo
-import org.jetbrains.kotlin.nj2k.postProcessing.resolve
+import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtProperty
@@ -132,6 +131,7 @@ private fun KtProperty.hasInitializerWithSignature(
     val method =
         ktCallExpression
             .referenceExpression()!!
+            .mainReference
             .resolve()
             .castSafelyTo<PsiMethod>() ?: return false
 

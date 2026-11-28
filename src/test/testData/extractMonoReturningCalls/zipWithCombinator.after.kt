@@ -10,10 +10,14 @@ class Service {
 
     fun save(id: String): Mono<Void> = Mono.empty()
 
-    fun process(id: String, otherId: String): Mono<String> = mono<Nothing> {
-        val async = async { this.findName(id).awaitFirstOrNull() }
+    fun process(id: String, otherId: String): Mono<String> = mono {
+        val async = async { findName(id).awaitFirstOrNull() }
+        val async1 = async { findName(otherId).awaitFirstOrNull() }
         val await = async.await()
-        val await1 = async { this.findName(otherId).awaitFirstOrNull() }.await()
-        if (await != null && await1 != null) Pair(await, await1).let { (name, otherName) -> name + otherName } else null
+        val await1 = async1.await()
+        if (await != null && await1 != null) Pair(
+            await,
+            await1
+        ).let { (name, otherName) -> name + otherName } else null
     }
 }

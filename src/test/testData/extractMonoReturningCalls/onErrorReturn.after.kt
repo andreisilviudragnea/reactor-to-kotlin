@@ -11,7 +11,7 @@ class Service {
 
     fun process(id: String): Mono<String> = mono {
         try {
-            this.findName(id).awaitFirstOrNull()
+            findName(id).awaitFirstOrNull()
         } catch (e: Throwable) {
             "none"
         }
