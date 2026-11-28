@@ -31,7 +31,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.opentest4j:opentest4j:1.3.0")
 
-    testProjectLibraries("io.projectreactor:reactor-core:3.4.41")
+    testProjectLibraries("io.projectreactor:reactor-core:3.9.0")
     testProjectLibraries("org.jetbrains.kotlinx:kotlinx-coroutines-reactor:1.6.4")
 }
 
