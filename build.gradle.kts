@@ -32,7 +32,7 @@ dependencies {
     testImplementation("org.opentest4j:opentest4j:1.3.0")
 
     testProjectLibraries("io.projectreactor:reactor-core:3.9.0")
-    testProjectLibraries("org.jetbrains.kotlinx:kotlinx-coroutines-reactor:1.6.4")
+    testProjectLibraries("org.jetbrains.kotlinx:kotlinx-coroutines-reactor:1.11.0")
 }
 
 intellijPlatform {
